@@ -128,6 +128,8 @@ curl -H "x-api-key: $STATS_API_KEY" "https://admin.meinlink.de/api/stats?range=c
 curl -H "x-api-key: $STATS_API_KEY" "https://links-eight-wheat.vercel.app/api/stats?range=30d&crm_id=123"
 ```
 
+**Tagesverlauf pro Seite:** `GET /api/stats/pages?range=…` (gleicher Header, gleiche `range`-Werte). Liefert alle Seiten aller Kunden, auch ohne Traffic oder CRM-ID: `page_id`, `domain`, `slug`, `crm_id` (oder `null`), `title`, `destination_url` (Ziel des ersten Buttons, `null` ohne Buttons) und `daily` mit einem Eintrag pro **UTC**-Kalendertag (mit Nullen aufgefüllt; Felder `views`, `u_views`, `clicks`, `u_clicks`, `confirms`, `u_confirms`). `u_*` zählt eindeutige Besucher pro Tag. Achtung: `/api/stats` rechnet Tage in `STATS_TIMEZONE`, dieser Endpunkt in UTC.
+
 Der Schlüssel gehört nur auf den CRM-Server, nie in den Browser.
 
 ## Lokale Entwicklung

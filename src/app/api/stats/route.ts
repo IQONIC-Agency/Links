@@ -1,19 +1,10 @@
-import { timingSafeEqual } from "node:crypto";
 import { asc } from "drizzle-orm";
 import { db, tenants } from "@/db";
+import { statsAuthorized } from "@/lib/apikey";
 import { creatorStats, ctr, overview, pageDetail, parseRange } from "@/lib/stats";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function authorized(req: Request): boolean {
-  const expected = process.env.STATS_API_KEY;
-  if (!expected) return false; // API disabled
-  const got = req.headers.get("x-api-key") ?? "";
-  const a = Buffer.from(got);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
 
 /**
  * GET /api/stats?range=today|yesterday|7d|30d|custom&from=YYYY-MM-DD&to=YYYY-MM-DD[&page=<id>|&crm_id=<id>]
@@ -21,7 +12,7 @@ function authorized(req: Request): boolean {
  * Covers all tenants (the owner's CRM matches creators by crm_id).
  */
 export async function GET(req: Request) {
-  if (!authorized(req)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  if (!statsAuthorized(req)) return Response.json({ error: "unauthorized" }, { status: 401 });
   const sp = Object.fromEntries(new URL(req.url).searchParams);
   const range = parseRange(sp);
 

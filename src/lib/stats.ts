@@ -24,23 +24,40 @@ function tz(): string {
 }
 
 /** Local midnight `daysAgo` days back, as timestamptz. */
-function dayStart(daysAgo: number): SQL {
-  return sql`((date_trunc('day', now() at time zone ${tz()}) - make_interval(days => ${daysAgo})) at time zone ${tz()})`;
+function dayStart(daysAgo: number, zone = tz()): SQL {
+  return sql`((date_trunc('day', now() at time zone ${zone}) - make_interval(days => ${daysAgo})) at time zone ${zone})`;
 }
 
 /** WHERE fragment on e.created_at for the selected range (calendar days in STATS_TIMEZONE). */
-export function rangeCond(r: Range): SQL {
+export function rangeCond(r: Range, zone = tz()): SQL {
   switch (r.key) {
     case "today":
-      return sql`e.created_at >= ${dayStart(0)}`;
+      return sql`e.created_at >= ${dayStart(0, zone)}`;
     case "yesterday":
-      return sql`e.created_at >= ${dayStart(1)} and e.created_at < ${dayStart(0)}`;
+      return sql`e.created_at >= ${dayStart(1, zone)} and e.created_at < ${dayStart(0, zone)}`;
     case "7d":
-      return sql`e.created_at >= ${dayStart(6)}`;
+      return sql`e.created_at >= ${dayStart(6, zone)}`;
     case "30d":
-      return sql`e.created_at >= ${dayStart(29)}`;
+      return sql`e.created_at >= ${dayStart(29, zone)}`;
     case "custom":
-      return sql`e.created_at >= (${r.from}::date::timestamp at time zone ${tz()}) and e.created_at < ((${r.to}::date + 1)::timestamp at time zone ${tz()})`;
+      return sql`e.created_at >= (${r.from}::date::timestamp at time zone ${zone}) and e.created_at < ((${r.to}::date + 1)::timestamp at time zone ${zone})`;
+  }
+}
+
+/** First and last calendar day of the range in `zone`, as SQL dates. */
+function rangeDays(r: Range, zone: string): { first: SQL; last: SQL } {
+  const today = sql`(now() at time zone ${zone})::date`;
+  switch (r.key) {
+    case "today":
+      return { first: today, last: today };
+    case "yesterday":
+      return { first: sql`(${today} - 1)`, last: sql`(${today} - 1)` };
+    case "7d":
+      return { first: sql`(${today} - 6)`, last: today };
+    case "30d":
+      return { first: sql`(${today} - 29)`, last: today };
+    case "custom":
+      return { first: sql`${r.from}::date`, last: sql`${r.to}::date` };
   }
 }
 
@@ -185,4 +202,49 @@ export async function creatorStats(r: Range, crmId?: string) {
       : Promise.resolve(null),
   ]);
   return { creators, daily };
+}
+
+export type PageDailyRow = {
+  page_id: number;
+  domain: string;
+  slug: string;
+  crm_id: string | null;
+  title: string;
+  destination_url: string | null;
+  daily: ({ day: string } & Metrics)[];
+};
+
+/**
+ * Every page (traffic or not) with one row per UTC calendar day of the range, zero-filled.
+ * destination_url = target of the page's first button (null without buttons).
+ */
+export async function pagesDaily(r: Range): Promise<PageDailyRow[]> {
+  const zone = "UTC";
+  const cond = rangeCond(r, zone);
+  const { first, last } = rangeDays(r, zone);
+  return rows<PageDailyRow>(sql`
+    with agg as (
+      select e.page_id, (e.created_at at time zone 'UTC')::date as day, ${METRICS}
+      from events e
+      where ${cond}
+      group by 1, 2
+    ),
+    days as (
+      select d::date as day from generate_series(${first}, ${last}, interval '1 day') d
+    )
+    select p.id as page_id, p.domain, p.slug,
+      nullif(p.crm_id, '') as crm_id,
+      coalesce(p.config->>'title', '') as title,
+      (select b.url from buttons b where b.page_id = p.id order by b.position limit 1) as destination_url,
+      coalesce((
+        select json_agg(json_build_object(
+          'day', to_char(days.day, 'YYYY-MM-DD'),
+          'views', coalesce(a.views, 0), 'u_views', coalesce(a.u_views, 0),
+          'clicks', coalesce(a.clicks, 0), 'u_clicks', coalesce(a.u_clicks, 0),
+          'confirms', coalesce(a.confirms, 0), 'u_confirms', coalesce(a.u_confirms, 0)
+        ) order by days.day)
+        from days left join agg a on a.page_id = p.id and a.day = days.day
+      ), '[]'::json) as daily
+    from pages p
+    order by p.id`);
 }
