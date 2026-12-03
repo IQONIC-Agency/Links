@@ -1,6 +1,6 @@
 import { asc } from "drizzle-orm";
 import { db, tenants } from "@/db";
-import { statsAuthorized } from "@/lib/apikey";
+import { statsCaller } from "@/lib/apikey";
 import { creatorStats, ctr, overview, pageDetail, parseRange } from "@/lib/stats";
 
 export const runtime = "nodejs";
@@ -10,9 +10,12 @@ export const dynamic = "force-dynamic";
  * GET /api/stats?range=today|yesterday|7d|30d|custom&from=YYYY-MM-DD&to=YYYY-MM-DD[&page=<id>|&crm_id=<id>]
  * Header: x-api-key: <STATS_API_KEY>
  * Covers all tenants (the owner's CRM matches creators by crm_id).
+ * Internal key only: tenant keys get 403 and use /api/stats/pages instead.
  */
 export async function GET(req: Request) {
-  if (!statsAuthorized(req)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const caller = await statsCaller(req);
+  if (!caller) return Response.json({ error: "unauthorized" }, { status: 401 });
+  if (caller.kind !== "internal") return Response.json({ error: "forbidden" }, { status: 403 });
   const sp = Object.fromEntries(new URL(req.url).searchParams);
   const range = parseRange(sp);
 

@@ -167,6 +167,29 @@ export const buttons = pgTable(
   (t) => [index("buttons_page_idx").on(t.pageId, t.position)],
 );
 
+/**
+ * Read-only API keys bound to one tenant (e.g. a customer's own CRM).
+ * Only the SHA-256 of the key is stored; the plain key is shown once at creation.
+ */
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+    tenantId: integer("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    /** sha256(key), hex */
+    keyHash: text("key_hash").notNull(),
+    /** first characters of the key, to recognise it in the admin list */
+    keyPrefix: text("key_prefix").notNull(),
+    disabled: boolean("disabled").notNull().default(false),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("api_keys_hash_uq").on(t.keyHash)],
+);
+
 export type EventType = "pageview" | "click" | "age_confirm";
 
 export const events = pgTable(
@@ -207,3 +230,4 @@ export type Page = typeof pages.$inferSelect;
 export type User = typeof users.$inferSelect;
 export type Domain = typeof domains.$inferSelect;
 export type Button = typeof buttons.$inferSelect;
+export type ApiKey = typeof apiKeys.$inferSelect;
