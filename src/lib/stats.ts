@@ -18,6 +18,42 @@ export function parseRange(sp: { range?: string; from?: string; to?: string }): 
   return { key };
 }
 
+/** YYYY-MM-DD that is an actual calendar day (rejects 2026-02-30). */
+function realDate(d: string): boolean {
+  if (!DATE_RE.test(d)) return false;
+  const t = Date.parse(`${d}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d;
+}
+
+export type StrictRange = { ok: true; range: Range } | { ok: false; error: string };
+
+/**
+ * Strict variant for external (tenant) callers: never falls back to 7d silently.
+ * - from+to alone imply custom (range may be omitted or "custom")
+ * - also accepts range="custom&from=…&to=…" sent as one encoded value (the contract's notation)
+ * Unknown range or bad dates -> error (400).
+ */
+export function parseRangeStrict(sp: { range?: string; from?: string; to?: string }): StrictRange {
+  let { range, from, to } = sp;
+  if (range && range.startsWith("custom&")) {
+    const inner = new URLSearchParams(range.slice("custom&".length));
+    range = "custom";
+    from = from ?? inner.get("from") ?? undefined;
+    to = to ?? inner.get("to") ?? undefined;
+  }
+  if (!range && (from || to)) range = "custom";
+  if (!range) return { ok: true, range: { key: "7d" } };
+  if (range === "custom") {
+    if (!from || !to || !realDate(from) || !realDate(to)) {
+      return { ok: false, error: "range=custom needs from=YYYY-MM-DD and to=YYYY-MM-DD" };
+    }
+    return { ok: true, range: from <= to ? { key: "custom", from, to } : { key: "custom", from: to, to: from } };
+  }
+  const key = (["today", "yesterday", "7d", "30d"] as const).find((k) => k === range);
+  if (!key) return { ok: false, error: "range must be today, yesterday, 7d, 30d or custom (with from/to)" };
+  return { ok: true, range: { key } };
+}
+
 function tz(): string {
   const z = process.env.STATS_TIMEZONE || "Europe/Berlin";
   return /^[A-Za-z_]+(\/[A-Za-z_+-]+)*$/.test(z) ? z : "Europe/Berlin";
