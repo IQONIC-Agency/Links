@@ -26,6 +26,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         <Link href="/admin/stats">Stats</Link>
         <Link href="/admin/domains">Domains</Link>
         {isSuperadmin(user) ? <Link href="/admin/accounts">Kunden &amp; Logins</Link> : null}
+        {isSuperadmin(user) ? <Link href="/admin/api-keys">API-Schlüssel</Link> : null}
         <span style={{ flex: 1 }} />
         <Link href="/admin/account" className="muted">
           {user.name || user.email}

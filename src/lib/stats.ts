@@ -211,12 +211,48 @@ export type PageDailyRow = {
   crm_id: string | null;
   title: string;
   destination_url: string | null;
+  /** same as slug (name used in the tenant API contract) */
+  path: string;
+  /** https://<domain>/<path> */
+  url: string;
+  /** free-text note from the admin (pages.notes) */
+  note: string;
   daily: ({ day: string } & Metrics)[];
 };
 
+export type TargetRow = { target_id: string; label: string | null; url: string | null; clicks: number; u_clicks: number };
+
+export type TenantPageDailyRow = Omit<PageDailyRow, "crm_id" | "daily"> & {
+  daily: ({ day: string; targets: TargetRow[] } & Metrics)[];
+};
+
+/** Number of calendar days the range covers (custom: inclusive). */
+export function rangeLength(r: Range): number {
+  switch (r.key) {
+    case "today":
+    case "yesterday":
+      return 1;
+    case "7d":
+      return 7;
+    case "30d":
+      return 30;
+    case "custom":
+      return Math.round((Date.parse(`${r.to}T00:00:00Z`) - Date.parse(`${r.from}T00:00:00Z`)) / 86_400_000) + 1;
+  }
+}
+
+/** Page fields shared by both API variants; crm_id goes between HEAD and TAIL (internal key only). */
+const PAGE_HEAD = sql`p.id as page_id, p.domain, p.slug`;
+const PAGE_TAIL = sql`
+  coalesce(p.config->>'title', '') as title,
+  (select b.url from buttons b where b.page_id = p.id order by b.position limit 1) as destination_url,
+  p.slug as path,
+  'https://' || p.domain || '/' || p.slug as url,
+  p.notes as note`;
+
 /**
- * Every page (traffic or not) with one row per UTC calendar day of the range, zero-filled.
- * destination_url = target of the page's first button (null without buttons).
+ * Internal key: every page of every tenant (traffic or not) with one row per UTC calendar day
+ * of the range, zero-filled. destination_url = target of the page's first button (null without buttons).
  */
 export async function pagesDaily(r: Range): Promise<PageDailyRow[]> {
   const zone = "UTC";
@@ -232,10 +268,9 @@ export async function pagesDaily(r: Range): Promise<PageDailyRow[]> {
     days as (
       select d::date as day from generate_series(${first}, ${last}, interval '1 day') d
     )
-    select p.id as page_id, p.domain, p.slug,
+    select ${PAGE_HEAD},
       nullif(p.crm_id, '') as crm_id,
-      coalesce(p.config->>'title', '') as title,
-      (select b.url from buttons b where b.page_id = p.id order by b.position limit 1) as destination_url,
+      ${PAGE_TAIL},
       coalesce((
         select json_agg(json_build_object(
           'day', to_char(days.day, 'YYYY-MM-DD'),
@@ -246,5 +281,56 @@ export async function pagesDaily(r: Range): Promise<PageDailyRow[]> {
         from days left join agg a on a.page_id = p.id and a.day = days.day
       ), '[]'::json) as daily
     from pages p
+    order by p.id`);
+}
+
+/**
+ * Tenant key: only the pages of `tenantId` (traffic or not), no crm_id. `daily` holds only
+ * UTC days with events; each day lists clicks per button (`targets`, label/url = current button).
+ */
+export async function tenantPagesDaily(r: Range, tenantId: number): Promise<TenantPageDailyRow[]> {
+  const cond = rangeCond(r, "UTC");
+  // Every step is a grouped CTE joined by (page_id, day), so the cost grows linearly with the range.
+  return rows<TenantPageDailyRow>(sql`
+    with tp as (
+      select id from pages where tenant_id = ${tenantId}
+    ),
+    agg as (
+      select e.page_id, (e.created_at at time zone 'UTC')::date as day, ${METRICS}
+      from events e
+      where e.page_id in (select id from tp) and ${cond}
+      group by 1, 2
+    ),
+    tg as (
+      select e.page_id, (e.created_at at time zone 'UTC')::date as day, e.button_id,
+        count(*)::int as clicks,
+        count(distinct e.visitor_hash)::int as u_clicks
+      from events e
+      where e.page_id in (select id from tp) and e.type = 'click' and e.button_id is not null and ${cond}
+      group by 1, 2, 3
+    ),
+    tgj as (
+      select t.page_id, t.day, json_agg(json_build_object(
+          'target_id', t.button_id, 'label', b.label, 'url', b.url,
+          'clicks', t.clicks, 'u_clicks', t.u_clicks
+        ) order by t.clicks desc, t.button_id) as targets
+      from tg t left join buttons b on b.id = t.button_id
+      group by t.page_id, t.day
+    ),
+    dly as (
+      select a.page_id, json_agg(json_build_object(
+          'day', to_char(a.day, 'YYYY-MM-DD'),
+          'views', a.views, 'u_views', a.u_views,
+          'clicks', a.clicks, 'u_clicks', a.u_clicks,
+          'confirms', a.confirms, 'u_confirms', a.u_confirms,
+          'targets', coalesce(t.targets, '[]'::json)
+        ) order by a.day) as daily
+      from agg a left join tgj t on t.page_id = a.page_id and t.day = a.day
+      group by a.page_id
+    )
+    select ${PAGE_HEAD}, ${PAGE_TAIL},
+      coalesce(d.daily, '[]'::json) as daily
+    from pages p left join dly d on d.page_id = p.id
+    where p.tenant_id = ${tenantId}
     order by p.id`);
 }
